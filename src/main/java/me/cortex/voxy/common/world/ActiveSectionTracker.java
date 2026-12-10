@@ -342,7 +342,13 @@ public class ActiveSectionTracker {
                 }
             }
 
-            //This is a painful case, we need to abort here if there was a funky thing that happened
+            var freeResult = WorldSection.FreeResult.BUSY;
+            if (!shouldRetryExit && section.getRefCount() == 0) {
+                freeResult = section.trySetFreed(this.engine != null);
+                shouldRetryExit = freeResult == WorldSection.FreeResult.RETRY_DIRTY;
+            }
+
+            // Retry saving after dropping the shard lock.
             if (shouldRetryExit) {
                 lock.unlockWrite(stamp);
                 stamp = 0;
@@ -351,7 +357,7 @@ public class ActiveSectionTracker {
                 return;
             }
 
-            if (section.getRefCount() == 0 && section.trySetFreed()) {
+            if (freeResult == WorldSection.FreeResult.FREED) {
                 var cached = cache.remove(section.key);
                 var obj = cached.obj;
                 if (obj == null) {
