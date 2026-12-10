@@ -23,6 +23,10 @@ final class AtlasReadback {
     private AtlasReadback() {}
 
     static void setup(int texture, SoftwareRasterizer rasterizer) {
+        setup(texture, rasterizer, null);
+    }
+
+    static AtlasTexture setup(int texture, SoftwareRasterizer rasterizer, AtlasTexture cached) {
         int width;
         int height;
         AtlasTexture tiles = null;
@@ -34,6 +38,10 @@ final class AtlasReadback {
             height = glGetTexLevelParameteri(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT);
             if (width <= 0 || height <= 0) {
                 throw new IllegalArgumentException("Invalid block atlas dimensions: " + width + "x" + height);
+            }
+            if (cached != null && cached.width == width && cached.height == height) {
+                rasterizer.setSamplerTexture(cached);
+                return cached;
             }
 
             var caps = GL.getCapabilities();
@@ -68,6 +76,7 @@ final class AtlasReadback {
         } else {
             rasterizer.setSamplerTexture(pixels, width, height);
         }
+        return tiles;
     }
 
     private static AtlasTexture readStrips(int texture, int width, int height) {

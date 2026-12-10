@@ -13,6 +13,7 @@ import me.cortex.voxy.commonImpl.compat.DomumOrnamentumCompat;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.ItemBlockRenderTypes;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
@@ -50,30 +51,31 @@ public class SoftwareModelTextureBakery {
     }
 
     public void setupTexture() {
-        var texture = Minecraft.getInstance().getTextureManager().getTexture(ResourceLocation.fromNamespaceAndPath("minecraft", "textures/atlas/blocks.png"));
-
-        int textureId = texture.getId();
-
         if (!RenderSystem.isOnRenderThread()) {
             CompletableFuture<Void> future = new CompletableFuture<>();
 
             RenderSystem.recordRenderCall(() -> {
                 try {
-                    _doSetupTexture(textureId);
+                    this.setupBlockAtlas();
                     future.complete(null);
-                } catch (Exception e) {
-                    future.completeExceptionally(e);
+                } catch (Throwable failure) {
+                    future.completeExceptionally(failure);
                 }
             });
-
             future.join();
         } else {
-            _doSetupTexture(textureId);
+            this.setupBlockAtlas();
         }
     }
 
-    private void _doSetupTexture(int glId) {
-        AtlasReadback.setup(glId, this.rasterizer);
+    private void setupBlockAtlas() {
+        var client = Minecraft.getInstance();
+        var texture = client.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS);
+        if (VoxyConfig.CONFIG.experimentalSharedAtlasSnapshot && client.level != null && texture instanceof TextureAtlas atlas) {
+            BlockAtlasSnapshotCache.install(atlas, this.rasterizer);
+        } else {
+            AtlasReadback.setup(texture.getId(), this.rasterizer);
+        }
     }
 
     public static final int FLAG_CENTERED_GROUND_CROSS = 1 << 4;

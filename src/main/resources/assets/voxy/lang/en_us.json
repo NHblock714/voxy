@@ -111,6 +111,8 @@
   "voxy.config.experimental.chunkMaskReuse.tooltip": "Keep the previous frame's chunk-bound mask when the visible section set, camera and projection are unchanged. Automatically inactive under shader packs with TAA, where the mask has to re-rasterise with each frame's jitter to keep the seam stable. Hot-reloadable.",
   "voxy.config.experimental.sectionArrayPoolMiB": "Section array pool",
   "voxy.config.experimental.sectionArrayPoolMiB.tooltip": "Budget for the pooled 256 KiB section arrays shared by ingest and meshing. Raise it when the array pool miss counter in F3 or a full report keeps climbing during fast flight. Once filled the pool holds this much heap; lowering the slider or leaving the world releases the excess. Hot-reloadable.",
+  "voxy.config.experimental.sharedAtlasSnapshot": "Reuse block atlas snapshot",
+  "voxy.config.experimental.sharedAtlasSnapshot.tooltip": "Reuse block atlas pixels across renderer rebuilds. Animated sprites keep the frame captured by the first renderer. Rebuilds the renderer.",
   "voxy.config.experimental.opaqueNearFirst": "Near-first opaque draw order",
   "voxy.config.experimental.opaqueNearFirst.tooltip": "Issue the opaque LOD draw commands near to far so early depth rejection discards fill hidden behind closer terrain. A draw-order heuristic only; the depth test owns correctness. Rebuilds the renderer.",
   "voxy.config.experimental.chunkMaskHalfRes": "Half-resolution chunk mask",
