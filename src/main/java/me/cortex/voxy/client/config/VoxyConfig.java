@@ -171,6 +171,7 @@ public class VoxyConfig {
     public int lodBoundaryFadeLength = 16;
     public int lodBoundaryInset = 8;
     public int lodBoundaryBuffer = 1;
+    public boolean keepOpaqueSectionBoundaryFaces = false;
     public float fogIntensity = 1.0f;
     public float fogDensity = 0.0f;
     // Scales voxy's self-defined LOD fog distance (100 = fog reaches full at voxy's render edge).

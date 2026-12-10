@@ -232,6 +232,12 @@ public class VoxyConfigMenu implements ConfigEntryPoint {
                                         ()->CFG.enableLodBoundaryFade, v->CFG.enableLodBoundaryFade=v)
                                         .setImpact(OptionImpact.MEDIUM)
                                         .setPostChangeFlags(RENDER_RELOAD),
+                                new BoolOption(
+                                        "voxy:lod_boundary_skirts",
+                                        Component.translatable("voxy.config.general.lodBoundarySkirts"),
+                                        ()->CFG.keepOpaqueSectionBoundaryFaces, v->CFG.keepOpaqueSectionBoundaryFaces=v)
+                                        .setImpact(OptionImpact.MEDIUM)
+                                        .setPostChangeFlags(RENDER_RELOAD),
                                 new IntOption(
                                         "voxy:lod_boundary_fade_length",
                                         Component.translatable("voxy.config.general.lodBoundaryFadeLength"),
