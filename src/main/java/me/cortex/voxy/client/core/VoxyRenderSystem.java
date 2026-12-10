@@ -101,18 +101,6 @@ public class VoxyRenderSystem {
         //Keep the world loaded, NOTE: this is done FIRST, to keep and ensure that even if the rest of loading takes more
         // than timeout, we keep the world acquired
         world.acquireRef();
-        Logger.info("Creating Voxy render system");
-
-        if (Minecraft.getInstance().options.renderDistance().get()<3) {
-            String msg = "Voxy: Having a vanilla render distance of 2 can cause rare culling near the edge of your screen issues, please use 3 or more";
-            Logger.warn(msg);
-            Minecraft.getInstance().getChatListener().handleSystemMessage(Component.literal(msg), false);
-        }
-
-        //Fking HATE EVERYTHING AAAAAAAAAAAAAAAA
-        for (int i = 0; i < this.savedBufferBindings.length; i++) {
-            this.savedBufferBindings[i] = glGetIntegeri(GL_SHADER_STORAGE_BUFFER_BINDING, i);
-        }
 
         //Mirrors of the blank-final fields, for the failure path: the catch cannot read finals the
         //ctor might not have assigned yet
@@ -126,7 +114,21 @@ public class VoxyRenderSystem {
         AbstractRenderPipeline pipelineL = null;
         ViewportSelector<?> viewportSelectorL = null;
         ChunkBoundRenderer chunkBoundRendererL = null;
+        boolean callbacksSet = false;
         try {
+            Logger.info("Creating Voxy render system");
+
+            if (Minecraft.getInstance().options.renderDistance().get()<3) {
+                String msg = "Voxy: Having a vanilla render distance of 2 can cause rare culling near the edge of your screen issues, please use 3 or more";
+                Logger.warn(msg);
+                Minecraft.getInstance().getChatListener().handleSystemMessage(Component.literal(msg), false);
+            }
+
+            //Fking HATE EVERYTHING AAAAAAAAAAAAAAAA
+            for (int i = 0; i < this.savedBufferBindings.length; i++) {
+                this.savedBufferBindings[i] = glGetIntegeri(GL_SHADER_STORAGE_BUFFER_BINDING, i);
+            }
+
             //wait for opengl to be finished, this should hopefully ensure all memory allocations are free
             glFinish();
             glFinish();
@@ -148,6 +150,7 @@ public class VoxyRenderSystem {
 
                 //The callback is a single slot; the beacon tracker listens to the same signal, so both
                 //consumers share one registration rather than the second silently replacing the first
+                callbacksSet = true;
                 world.setDirtyCallback((s, flags, msk) -> {
                     this.nodeManager.worldEvent(s, flags, msk);
                     me.cortex.voxy.client.core.beacon.BeaconBeamTracker.onSectionDirty(s, flags);
@@ -198,44 +201,66 @@ public class VoxyRenderSystem {
 
             this.chunkBoundRenderer = chunkBoundRendererL = new ChunkBoundRenderer(this.pipeline);
 
+            for (int i = 0; i < this.savedBufferBindings.length; i++) {
+                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, this.savedBufferBindings[i]);
+            }
+
+            this.pipeline.clearTextureAndSamplerBindings(CLEARED_TEXTURE_BINDING_COUNT);
+
             Logger.info("Voxy render system created with " + this.geometryData.getMaxCapacity() + " geometry capacity, using pipeline '" + this.pipeline.getClass().getSimpleName() + "' with renderer '" + sectionRenderer.getClass().getSimpleName() + "'");
-        } catch (RuntimeException e) {
-            //A failed creation has already taken the two cache-held giants (geometry buffer up to
-            //4GiB, ~537MiB atlas) and started two worker threads - and the iris-disable fallback in
-            //MixinLevelRenderer re-creates the system immediately after, so anything not returned
-            //here is allocated twice over. Each step fused separately: cleanup must never mask the
-            //original failure.
+        } catch (Throwable failure) {
             try {
-                world.setDirtyCallback(null);
-                world.getMapper().setBiomeCallback(null);
-            } catch (Throwable ignored) {
+                //A failed creation has already taken the two cache-held giants (geometry buffer up to
+                //4GiB, ~537MiB atlas) and started two worker threads - and the iris-disable fallback in
+                //MixinLevelRenderer re-creates the system immediately after, so anything not returned
+                //here is allocated twice over. Each step fused separately: cleanup must never mask the
+                //original failure.
+                if (callbacksSet) {
+                    try {
+                        world.setDirtyCallback(null);
+                        world.getMapper().setBiomeCallback(null);
+                    } catch (Throwable callbackFailure) {
+                        addRollbackFailure(failure, callbackFailure);
+                    }
+                }
+                if (nodeManagerL != null) try { nodeManagerL.stop(); } catch (Throwable t) { Logger.error("ctor cleanup: nodeManager", t); }
+                if (modelServiceL != null) try { modelServiceL.shutdown(); } catch (Throwable t) { Logger.error("ctor cleanup: modelService", t); }
+                if (renderGenL != null) try { renderGenL.shutdown(); } catch (Throwable t) { Logger.error("ctor cleanup: renderGen", t); }
+                if (traversalL != null) try { traversalL.free(); } catch (Throwable t) { Logger.error("ctor cleanup: traversal", t); }
+                if (nodeCleanerL != null) try { nodeCleanerL.free(); } catch (Throwable t) { Logger.error("ctor cleanup: nodeCleaner", t); }
+                if (geometryDataL != null) {
+                    try { geometryDataL.free(); } catch (Throwable t) { Logger.error("ctor cleanup: geometryData", t); }
+                    try { RenderResourceReuse.giveBackGeometryBuffer(geometryDataL.getGeometryBuffer()); } catch (Throwable ignored) {}
+                } else if (geomBufferL != null) {
+                    try { RenderResourceReuse.giveBackGeometryBuffer(geomBufferL); } catch (Throwable t) { Logger.error("ctor cleanup: geometry buffer", t); }
+                }
+                if (pipelineL != null) try { pipelineL.free(); } catch (Throwable t) { Logger.error("ctor cleanup: pipeline", t); }
+                if (viewportSelectorL != null) try { viewportSelectorL.free(); } catch (Throwable t) { Logger.error("ctor cleanup: viewports", t); }
+                if (chunkBoundRendererL != null) try { chunkBoundRendererL.free(); } catch (Throwable t) { Logger.error("ctor cleanup: chunkBound", t); }
+            } catch (Throwable cleanupFailure) {
+                addRollbackFailure(failure, cleanupFailure);
+            } finally {
+                // Release this last so the engine cannot close during cleanup.
+                try {
+                    world.releaseRef();
+                } catch (Throwable releaseFailure) {
+                    addRollbackFailure(failure, releaseFailure);
+                }
             }
-            if (nodeManagerL != null) try { nodeManagerL.stop(); } catch (Throwable t) { Logger.error("ctor cleanup: nodeManager", t); }
-            if (modelServiceL != null) try { modelServiceL.shutdown(); } catch (Throwable t) { Logger.error("ctor cleanup: modelService", t); }
-            if (renderGenL != null) try { renderGenL.shutdown(); } catch (Throwable t) { Logger.error("ctor cleanup: renderGen", t); }
-            if (traversalL != null) try { traversalL.free(); } catch (Throwable t) { Logger.error("ctor cleanup: traversal", t); }
-            if (nodeCleanerL != null) try { nodeCleanerL.free(); } catch (Throwable t) { Logger.error("ctor cleanup: nodeCleaner", t); }
-            if (geometryDataL != null) {
-                try { geometryDataL.free(); } catch (Throwable t) { Logger.error("ctor cleanup: geometryData", t); }
-                try { RenderResourceReuse.giveBackGeometryBuffer(geometryDataL.getGeometryBuffer()); } catch (Throwable ignored) {}
-            } else if (geomBufferL != null) {
-                RenderResourceReuse.giveBackGeometryBuffer(geomBufferL);
-            }
-            if (pipelineL != null) try { pipelineL.free(); } catch (Throwable t) { Logger.error("ctor cleanup: pipeline", t); }
-            if (viewportSelectorL != null) try { viewportSelectorL.free(); } catch (Throwable t) { Logger.error("ctor cleanup: viewports", t); }
-            if (chunkBoundRendererL != null) try { chunkBoundRendererL.free(); } catch (Throwable t) { Logger.error("ctor cleanup: chunkBound", t); }
-            //Released LAST so the engine idle-closer cannot race the cleanup above
-            world.releaseRef();
-            throw e;
+            throw failure;
         }
-
-        for (int i = 0; i < this.savedBufferBindings.length; i++) {
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, this.savedBufferBindings[i]);
-        }
-
-        this.pipeline.clearTextureAndSamplerBindings(CLEARED_TEXTURE_BINDING_COUNT);
     }
 
+
+    private static void addRollbackFailure(Throwable failure, Throwable cleanupFailure) {
+        if (failure != cleanupFailure) {
+            try {
+                failure.addSuppressed(cleanupFailure);
+            } catch (Throwable ignored) {
+                // The original construction failure must remain primary.
+            }
+        }
+    }
 
     public Viewport<?> setupViewport(Matrix4fc vanillaProjection, Matrix4fc modelView, double cameraX, double cameraY, double cameraZ) {
         var viewport = this.getViewport();
