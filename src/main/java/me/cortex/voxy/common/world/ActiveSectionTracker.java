@@ -198,7 +198,7 @@ public class ActiveSectionTracker {
                         this);
 
                 try {
-                    status = this.loader.load(section);
+                    status = this.engine == null || this.engine.canLoadSection() ? this.loader.load(section) : 1;
                 } catch (Exception e) {
                     //A storage-layer throw (RocksDB error, corrupt blob) must not escape this
                     //branch: the holder would sit in the cache with obj==null forever, every later
@@ -371,7 +371,7 @@ public class ActiveSectionTracker {
 
             WorldSection aa = null;
             if (sec != null) {
-                if ((hints & WorldSection.RELEASE_HINT_DONT_CACHE) != 0) {
+                if ((hints & WorldSection.RELEASE_HINT_DONT_CACHE) != 0 || (this.engine != null && !this.engine.isLive())) {
                     //Freeing immediately is what LRU eviction would do to this section later, minus
                     //evicting an entry something still wants. The array still returns to the reuse
                     //pool, and the section never enters the LRU - so nothing else ever frees it twice.

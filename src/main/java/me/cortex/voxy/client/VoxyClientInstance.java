@@ -73,6 +73,23 @@ public class VoxyClientInstance extends VoxyInstance {
         return this.config.sectionStorageConfig.build(ctx);
     }
 
+    @Override
+    protected Path storagePath(WorldIdentifier identifier) {
+        // Match the public ConfigBuildCtx path for the known serializer -> compression -> RocksDB chain.
+        if (this.config.sectionStorageConfig.getClass() == SectionSerializationStorage.Config.class
+                && ((SectionSerializationStorage.Config) this.config.sectionStorageConfig).storage instanceof CompressionStorageAdaptor.Config compression
+                && compression.getClass() == CompressionStorageAdaptor.Config.class
+                && compression.delegate != null && compression.delegate.getClass() == RocksDBStorageBackend.Config.class) {
+            var path = this.basePath.resolve(identifier.getWorldId()).resolve("storage");
+            try {
+                return path.toFile().getCanonicalFile().toPath();
+            } catch (java.io.IOException e) {
+                return null;
+            }
+        }
+        return null;
+    }
+
     public Path getStorageBasePath() {
         return this.basePath;
     }

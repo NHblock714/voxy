@@ -18,6 +18,9 @@ public class SectionSavingService {
     private static final int SOFT_MAX_QUEUE_SIZE = 5_000;
 
     private final Service service;
+    private final Object admissionsLock = new Object();
+    private boolean accepting = true;
+    private int admissions;
     private record SaveEntry(WorldEngine engine, WorldSection section) {}
     private final ConcurrentLinkedDeque<SaveEntry> saveQueue = new ConcurrentLinkedDeque<>();
 
@@ -184,56 +187,92 @@ public class SectionSavingService {
     }*/
 
     public boolean enqueueSave(WorldEngine in, WorldSection section, boolean nonBlocking, boolean sectionAlreadyAcquired) {
-        //If its not enqueued for saving then enqueue it
-        if (section.exchangeIsInSaveQueue(true)) {
-            if (!sectionAlreadyAcquired) {
-                section.acquire(); //Acquire the section for use
-            }
+        synchronized (this.admissionsLock) {
+            if (!this.accepting) return false;
+            this.admissions++;
+        }
+        try {
+            //If its not enqueued for saving then enqueue it
+            if (section.exchangeIsInSaveQueue(true)) {
+                if (!sectionAlreadyAcquired) {
+                    section.acquire(); //Acquire the section for use
+                }
 
-            if (nonBlocking) {
-                //Caller holds a lock and cannot drain here. Bounded by the distinct-live-dirty
-                //section count (exchangeIsInSaveQueue admits each section once), but counted so the
-                //size of that bypass is a number rather than a guess.
-                me.cortex.voxy.commonImpl.PerfStats.saveEnqueuedNonBlocking.increment();
-            }
+                if (nonBlocking) {
+                    //Caller holds a lock and cannot drain here. Bounded by the distinct-live-dirty
+                    //section count (exchangeIsInSaveQueue admits each section once), but counted so the
+                    //size of that bypass is a number rather than a guess.
+                    me.cortex.voxy.commonImpl.PerfStats.saveEnqueuedNonBlocking.increment();
+                }
 
-            //Hard limit the save count to prevent OOM. Skipped while this thread is already draining -
-            //see DRAINING.
-            if ((!nonBlocking) && !DRAINING.get() && this.getTaskCount() > SOFT_MAX_QUEUE_SIZE) {
-                //wait a bit
-                Thread.yield();
-                /*
-                try {
-                    Thread.sleep(10);
-                } catch (InterruptedException e) {
-                    throw new RuntimeException(e);
-                }*/
-                //If we are still full, process entries in the queue ourselves instead of waiting for the service
-                while (this.getTaskCount() > SOFT_MAX_QUEUE_SIZE && this.service.isLive()) {
-                    if (!this.service.steal()) {
-                        break;
+                //Hard limit the save count to prevent OOM. Skipped while this thread is already draining -
+                //see DRAINING.
+                if ((!nonBlocking) && !DRAINING.get() && this.getTaskCount() > SOFT_MAX_QUEUE_SIZE) {
+                    //wait a bit
+                    Thread.yield();
+                    /*
+                    try {
+                        Thread.sleep(10);
+                    } catch (InterruptedException e) {
+                        throw new RuntimeException(e);
+                    }*/
+                    //If we are still full, process entries in the queue ourselves instead of waiting for the service
+                    while (this.getTaskCount() > SOFT_MAX_QUEUE_SIZE && this.service.isLive()) {
+                        if (!this.service.steal()) {
+                            break;
+                        }
+                        this.processJob();
                     }
-                    this.processJob();
+                }
+
+                this.saveQueue.add(new SaveEntry(in, section));
+                this.service.execute();
+                return true;
+            }
+            return false;
+        } finally {
+            synchronized (this.admissionsLock) {
+                if (--this.admissions == 0) this.admissionsLock.notifyAll();
+            }
+        }
+    }
+
+    public int getAdmissions() {
+        synchronized (this.admissionsLock) {
+            return this.admissions;
+        }
+    }
+
+    private boolean closeAdmissions() {
+        boolean interrupted = Thread.interrupted();
+        synchronized (this.admissionsLock) {
+            this.accepting = false;
+            while (this.admissions != 0) {
+                try {
+                    this.admissionsLock.wait();
+                } catch (InterruptedException ignored) {
+                    interrupted = true;
                 }
             }
-
-            this.saveQueue.add(new SaveEntry(in, section));
-            this.service.execute();
-            return true;
         }
-        return false;
+        return interrupted;
     }
 
     public void shutdown() {
-        if (this.service.numJobs() != 0) {
-            Logger.error("Voxy section saving still in progress, estimated " + this.service.numJobs() + " sections remaining.");
-            this.service.blockTillEmpty();
-        }
-        this.service.shutdown();
-        //Manually save any remaining entries. Permits are already zeroed by shutdown(), so drain
-        //without stealing them - otherwise this degrades to one section per batch.
-        while (!this.saveQueue.isEmpty()) {
-            this.processJob(false);
+        boolean interrupted = this.closeAdmissions();
+        try {
+            if (this.service.numJobs() != 0) {
+                Logger.error("Voxy section saving still in progress, estimated " + this.service.numJobs() + " sections remaining.");
+                this.service.blockTillEmpty();
+            }
+            this.service.shutdown();
+            //Manually save any remaining entries. Permits are already zeroed by shutdown(), so drain
+            //without stealing them - otherwise this degrades to one section per batch.
+            while (!this.saveQueue.isEmpty()) {
+                this.processJob(false);
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 

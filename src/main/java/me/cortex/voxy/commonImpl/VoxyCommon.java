@@ -69,7 +69,8 @@ public class VoxyCommon {
     }
 
     public interface IInstanceFactory {VoxyInstance create();}
-    private static VoxyInstance INSTANCE;
+    private static volatile VoxyInstance INSTANCE;
+    private static boolean closingInstance;
     private static IInstanceFactory FACTORY = null;
 
     public static void setInstanceFactory(IInstanceFactory factory) {
@@ -84,14 +85,24 @@ public class VoxyCommon {
     }
 
     public static void shutdownInstance() {
-        if (INSTANCE != null) {
-            var instance = INSTANCE;
-            INSTANCE = null;//Make it null before shutdown
+        VoxyInstance instance;
+        synchronized (VoxyCommon.class) {
+            instance = INSTANCE;
+            if (instance == null) return;
+            closingInstance = true;
+            INSTANCE = null;
+        }
+        try {
             instance.shutdown();
+        } finally {
+            synchronized (VoxyCommon.class) {
+                closingInstance = false;
+            }
         }
     }
 
-    public static void createInstance() {
+    public static synchronized void createInstance() {
+        if (closingInstance) return;
         if (FACTORY == null) {
             //Logger.info("Voxy factory");
             return;

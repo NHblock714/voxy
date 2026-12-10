@@ -69,11 +69,8 @@ public class WorldIdentifier {
             this.cachedEngineObject = null;
             return null;
         }
-        var engine = instance.getOrCreate(this);
-        if (engine==null) {
-            throw new IllegalStateException("Engine null on creation");
-        }
-        return engine;
+        // A retained world can temporarily own this storage after its session ends.
+        return instance.getOrCreate(this);
     }
 
     public WorldEngine getNullable() {
