@@ -127,6 +127,7 @@ public class VoxyConfig {
     // draw-order heuristic - the depth test owns correctness either way. Matters because the LOD
     // opaque pass is fill-bound (geometry density barely moves its cost); takes effect on renderer
     // recreation - the config menu entry triggers one, a hand-edited json needs a restart or rejoin.
+    public boolean experimentalSharedAtlasSnapshot = false;
     public boolean experimentalOpaqueNearFirst = false;
     // EXPERIMENTAL: when the camera is still and the sodium-visible section set is unchanged
     // (compared against the uploaded stream - sodium re-streams the list whenever its graph is

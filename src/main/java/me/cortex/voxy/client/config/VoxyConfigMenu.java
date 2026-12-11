@@ -285,6 +285,13 @@ public class VoxyConfigMenu implements ConfigEntryPoint {
                                         .setImpact(OptionImpact.MEDIUM)
                         ), new Group(
                                 new BoolOption(
+                                        "voxy:experimental_shared_atlas_snapshot",
+                                        Component.translatable("voxy.config.experimental.sharedAtlasSnapshot"),
+                                        ()->CFG.experimentalSharedAtlasSnapshot, v->CFG.experimentalSharedAtlasSnapshot=v)
+                                        .setDefault(false)
+                                        .setImpact(OptionImpact.MEDIUM)
+                                        .setPostChangeFlags(RENDER_RELOAD),
+                                new BoolOption(
                                         "voxy:experimental_opaque_near_first",
                                         Component.translatable("voxy.config.experimental.opaqueNearFirst"),
                                         ()->CFG.experimentalOpaqueNearFirst, v->CFG.experimentalOpaqueNearFirst=v)
