@@ -281,8 +281,12 @@ public class AsyncNodeManager {
                 break;
             this.childQDepth.decrementAndGet();
             workDone++;
-            this.manager.processChildChange(job.key, job.getNonEmptyChildren());
-            job.release();
+            try {
+                this.manager.processChildChange(job.key, job.getNonEmptyChildren());
+            } finally {
+                // The section is no longer in the queue for stop() to drain.
+                job.release();
+            }
         } while (true);
 
 
