@@ -1,5 +1,6 @@
 package me.cortex.voxy.client.core.rendering.building;
 
+import me.cortex.voxy.client.config.VoxyConfig;
 import me.cortex.voxy.client.core.model.IdNotYetComputedException;
 import me.cortex.voxy.client.core.model.ModelFactory;
 import me.cortex.voxy.client.core.model.ModelQueries;
@@ -717,7 +718,7 @@ public class RenderDataFactory {
         }
     }
 
-    private void generateYZOpaqueOuterGeometry(int axis) {
+    private void generateYZOpaqueOuterGeometry(int axis, boolean boundarySkirts) {
         this.blockMesher.doAuxiliaryFaceOffset = false;
         //Hacky generate section side faces (without check neighbor section)
         for (int side = 0; side < 2; side++) {//-, +
@@ -753,7 +754,7 @@ public class RenderDataFactory {
                         long selfMeta = this.sectionData[idx * 2 +1];
 
                         int nib = Mapper.getBlockId(neighborId);
-                        if (nib != 0) {//Not air
+                        if (!boundarySkirts && nib != 0) {//Not air
                             //FIXME need to use selfMeta to check for if it can be culled against this block
 
                             int cid = this.modelMan.getModelId(nib);
@@ -1126,12 +1127,12 @@ public class RenderDataFactory {
         }
     }
 
-    private void generateYZFaces() {
+    private void generateYZFaces(boolean boundarySkirts) {
         for (int axis = 0; axis < 2; axis++) {//Y then Z
             this.blockMesher.axis = axis;
 
             this.generateYZOpaqueInnerGeometry(axis);
-            this.generateYZOpaqueOuterGeometry(axis);
+            this.generateYZOpaqueOuterGeometry(axis, boundarySkirts);
 
             if (CHECK_NEIGHBOR_FACE_OCCLUSION) {
                 this.generateYZNonOpaqueInnerGeometry(axis);
@@ -1297,7 +1298,7 @@ public class RenderDataFactory {
         }
     }
 
-    private void generateXOuterOpaqueGeometry() {
+    private void generateXOuterOpaqueGeometry(boolean boundarySkirts) {
         //Generate the side faces, hackily, using 0 and 31 mesher
 
         var ma = this.xAxisMeshers[0];
@@ -1316,7 +1317,7 @@ public class RenderDataFactory {
                 if ((msk & 1) != 0) {//-x
                     long neighborId = this.neighboringFaces[i];
                     boolean oki = true;
-                    if (Mapper.getBlockId(neighborId) != 0) {//Not air
+                    if (!boundarySkirts && Mapper.getBlockId(neighborId) != 0) {//Not air
                         long meta = this.modelMan.getModelMetadataFromClientId(this.modelMan.getModelId(Mapper.getBlockId(neighborId)));
                         if (ModelQueries.isFullyOpaque(meta)) {
                             oki = false;
@@ -1342,7 +1343,7 @@ public class RenderDataFactory {
                 if ((msk & (1<<31)) != 0) {//+x
                     long neighborId = this.neighboringFaces[i+32*32];
                     boolean oki = true;
-                    if (Mapper.getBlockId(neighborId) != 0) {//Not air
+                    if (!boundarySkirts && Mapper.getBlockId(neighborId) != 0) {//Not air
                         long meta = this.modelMan.getModelMetadataFromClientId(this.modelMan.getModelId(Mapper.getBlockId(neighborId)));
                         if (ModelQueries.isFullyOpaque(meta)) {
                             oki = false;
@@ -1871,9 +1872,9 @@ public class RenderDataFactory {
         }
     }
 
-    private void generateXFaces() {
+    private void generateXFaces(boolean boundarySkirts) {
         this.generateXOpaqueInnerGeometry();
-        this.generateXOuterOpaqueGeometry();
+        this.generateXOuterOpaqueGeometry(boundarySkirts);
 
         for (var mesher : this.xAxisMeshers) {
             mesher.finish();
@@ -2063,8 +2064,9 @@ public class RenderDataFactory {
             //Inside the try so a model lookup that is not ready yet retires through the same
             //re-queue path the face generators use, with the neighbour data attached
             this.applyBiomeBlend(rawSection, neighborMsk, CHECK_NEIGHBOR_FACE_OCCLUSION);
-            this.generateYZFaces();
-            this.generateXFaces();
+            boolean boundarySkirts = VoxyConfig.CONFIG.keepOpaqueSectionBoundaryFaces;
+            this.generateYZFaces(boundarySkirts);
+            this.generateXFaces(boundarySkirts);
             this.generateFluidFaces();
         } catch (IdNotYetComputedException e) {
             e.auxBitMsk = neighborMsk;
