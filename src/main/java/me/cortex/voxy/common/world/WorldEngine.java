@@ -34,8 +34,9 @@ public class WorldEngine {
     public final SectionStorage storage;
     private final Mapper mapper;
     private final ActiveSectionTracker sectionTracker;
-    private ISectionChangeCallback dirtyCallback;
+    private volatile ISectionChangeCallback dirtyCallback;
     private ISectionSaveCallback saveCallback;
+    private final Object closeLock = new Object();
     volatile boolean isLive = true;
 
     public void setDirtyCallback(ISectionChangeCallback callback) {
@@ -138,8 +139,9 @@ public class WorldEngine {
         if (section.tracker != this.sectionTracker) {
             throw new IllegalStateException("Section is not from here");
         }
-        if (this.dirtyCallback != null) {
-            this.dirtyCallback.accept(section, changeState, neighborMsk);
+        var callback = this.dirtyCallback;
+        if (callback != null) {
+            callback.accept(section, changeState, neighborMsk);
         }
         if ((changeState&UPDATE_TYPE_DONT_SAVE)==0) {
             section.markDirty();
@@ -159,16 +161,17 @@ public class WorldEngine {
     }
 
     public void free() {
-        if (!this.isLive) throw new IllegalStateException();
-        this.isLive = false;
-        VarHandle.fullFence();
-        //Cannot free while there are loaded sections. Back to live before throwing: the idle
-        //cleaner keeps an engine whose free() threw, and a dead-but-registered engine stalls its
-        //dimension for the rest of the session.
-        if (this.sectionTracker.getLoadedCacheCount() != 0) {
-            this.isLive = true;
-            VarHandle.fullFence();
-            throw new IllegalStateException();
+        if (!this.tryFreeIfUnused()) {
+            throw new IllegalStateException("World is closed or still referenced");
+        }
+    }
+
+    public boolean tryFreeIfUnused() {
+        synchronized (this.closeLock) {
+            if (!this.isLive || this.refCount.get() != 0 || this.sectionTracker.getLoadedCacheCount() != 0) {
+                return false;
+            }
+            this.isLive = false;
         }
 
         try {
@@ -181,7 +184,19 @@ public class WorldEngine {
         try {this.mapper.close();} catch (Exception e) {Logger.error(e);}
         try {this.storage.flush();} catch (Exception e) {Logger.error(e);}
         //Shutdown in this order to preserve as much data as possible
-        try {this.storage.close();} catch (Exception e) {Logger.error(e);}
+        this.storage.close();
+        return true;
+    }
+
+    // The tracker counts its new section before this check. Once admitted, that count prevents free.
+    boolean canLoadSection() {
+        synchronized (this.closeLock) {
+            return this.isLive;
+        }
+    }
+
+    public int getWorldRefCount() {
+        return this.refCount.get();
     }
 
     private static final long TIMEOUT_MILLIS = 10_000;//10 second timeout (is to long? or to short??)
@@ -205,9 +220,11 @@ public class WorldEngine {
     }
 
     public void acquireRef() {
-        if (!this.isLive) throw new IllegalStateException();
-        this.refCount.incrementAndGet();
-        this.lastActiveTime = System.currentTimeMillis();
+        synchronized (this.closeLock) {
+            if (!this.isLive) throw new IllegalStateException();
+            this.refCount.incrementAndGet();
+            this.lastActiveTime = System.currentTimeMillis();
+        }
     }
 
     public void releaseRef() {

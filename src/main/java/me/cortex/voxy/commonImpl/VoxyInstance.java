@@ -10,7 +10,9 @@ import me.cortex.voxy.common.world.service.SectionSavingService;
 import me.cortex.voxy.common.world.service.VoxelIngestService;
 
 import java.lang.ref.WeakReference;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.locks.LockSupport;
@@ -122,7 +124,12 @@ public abstract class VoxyInstance {
             } else {
                 if (world.isLive()) {
                     if (world.instanceIn != this) {
-                        throw new IllegalStateException("World cannot be in identifier cache, alive and not part of this instance");
+                        if (RetainedWorlds.contains(world) || !world.isLive()) {
+                            identifier.cachedEngineObject = null;
+                            world = null;
+                        } else {
+                            throw new IllegalStateException("World cannot be in identifier cache, alive and not part of this instance");
+                        }
                     }
                 } else {
                     identifier.cachedEngineObject = null;
@@ -175,6 +182,9 @@ public abstract class VoxyInstance {
 
             world = this.activeWorlds.get(identifier);
             if (world == null) {
+                if (RetainedWorlds.blocksOpen(() -> this.storagePath(identifier))) {
+                    return null;
+                }
                 world = this.createWorld(identifier);
             }
             world.markActive();
@@ -191,6 +201,11 @@ public abstract class VoxyInstance {
 
 
     protected abstract SectionStorage createStorage(WorldIdentifier identifier);
+
+    /** Exact path of a standalone world store, or null when the backend may share storage. */
+    protected Path storagePath(WorldIdentifier identifier) {
+        return null;
+    }
 
     private WorldEngine createWorld(WorldIdentifier identifier) {
         if (!this.isRunning) {
@@ -211,7 +226,7 @@ public abstract class VoxyInstance {
         long readStamp = this.activeWorldLock.readLock();
         try {
             for (var entry : this.activeWorlds.entrySet()) {
-                if (entry.getValue().isWorldIdle()) {
+                if (entry.getValue().isLive() && entry.getValue().isWorldIdle()) {
                     if (idleWorlds == null) {
                         idleWorlds = new ArrayList<>();
                     }
@@ -292,25 +307,39 @@ public abstract class VoxyInstance {
     }
 
     private void awaitWorldQuiescence(List<WorldEngine> worlds) {
-        long nextReport = System.nanoTime() + 2_000_000_000L;
-        while (true) {
-            int busyWorlds = 0;
-            int loadedSections = 0;
-            for (var world : worlds) {
-                if (world.isLive() && world.isWorldUsed()) {
-                    busyWorlds++;
-                    loadedSections += world.getActiveSectionCount();
-                }
+        int[] previous = new int[worlds.size() * 2];
+        int[] current = previous.clone();
+        long lastProgress = System.nanoTime();
+        long nextReport = lastProgress + 2_000_000_000L;
+        while (!Thread.currentThread().isInterrupted()) {
+            int busy = 0;
+            int sections = 0;
+            for (int i = 0; i < worlds.size(); i++) {
+                var world = worlds.get(i);
+                int count = world.isLive() ? world.getActiveSectionCount() : 0;
+                int refs = world.isLive() ? world.getWorldRefCount() : 0;
+                current[i * 2] = count;
+                current[i * 2 + 1] = refs;
+                if (count != 0 || refs != 0) busy++;
+                sections += count;
             }
-            if (busyWorlds == 0) {
-                return;
-            }
+            if (busy == 0) return;
 
             long now = System.nanoTime();
-            if (now >= nextReport) {
-                Logger.warn("Waiting for " + busyWorlds + " Voxy world engine(s) to release; loaded sections: " + loadedSections);
+            if (this.getServiceManager().getQueuedJobCount() != 0 || this.savingService.getAdmissions() != 0
+                    || !Arrays.equals(previous, current)) {
+                lastProgress = now;
+            } else if (now - lastProgress >= 60_000_000_000L) {
+                Logger.warn("Voxy world release stalled; retaining " + busy + " engine(s) with " + sections + " loaded sections");
+                return;
+            }
+            if (now - nextReport >= 0) {
+                Logger.warn("Waiting for " + busy + " Voxy world engine(s) to release; loaded sections: " + sections);
                 nextReport = now + 2_000_000_000L;
             }
+            int[] scratch = previous;
+            previous = current;
+            current = scratch;
             LockSupport.parkNanos(1_000_000L);
         }
     }
@@ -326,50 +355,60 @@ public abstract class VoxyInstance {
             Logger.error("Interrupted while stopping the Voxy world cleaner", e);
         }
 
-        try {
-            this.cleanIdle();
-        } catch (Throwable t) {
-            //Shutdown must reach the service teardown below even if one idle world fails to free
-            Logger.error("cleanIdle failed during shutdown", t);
-        }
         var worlds = this.snapshotWorlds();
+        boolean producersStopped = !this.worldCleaner.isAlive();
         for (var world : worlds) {
-            this.importManager.cancelImport(world);
+            try {
+                this.importManager.cancelImport(world);
+            } catch (RuntimeException e) {
+                producersStopped = false;
+                Logger.error("Failed to stop Voxy world import", e);
+            }
         }
-
-        // Keep the saver alive until final section releases have queued their writes.
         try {
             this.ingestService.shutdown();
-        } catch (Exception e) {
-            Logger.error(e);
+        } catch (RuntimeException e) {
+            producersStopped = false;
+            Logger.error("Failed to stop Voxy ingest", e);
         }
-        this.awaitWorldQuiescence(worlds);
-        try {
-            this.savingService.shutdown();
-        } catch (Exception e) {
-            Logger.error(e);
-        }
+        if (producersStopped) this.awaitWorldQuiescence(worlds);
 
+        List<RetainedWorlds.Entry> retained = new ArrayList<>();
         long stamp = this.activeWorldLock.writeLock();
         try {
             for (var entry : this.activeWorlds.entrySet()) {
-                entry.getKey().cachedEngineObject = null;
+                var id = entry.getKey();
+                id.cachedEngineObject = null;
                 var world = entry.getValue();
-                if (world.isLive()) {
-                    world.free();
+                try {
+                    if (world.isLive() && world.tryFreeIfUnused()) continue;
+                } catch (RuntimeException | LinkageError failure) {
+                    Logger.error("Failed to close Voxy world " + id.getLongHash(), failure);
                 }
+                retained.add(new RetainedWorlds.Entry(this.storagePath(id), world));
             }
+            if (!retained.isEmpty()) RetainedWorlds.defer(new ArrayList<>(retained), this::stopSavingAndWorkers);
             this.activeWorlds.clear();
         } finally {
             this.activeWorldLock.unlockWrite(stamp);
         }
 
-        try {
-            this.threadPool.shutdown();
-        } catch (Exception e) {
-            Logger.error(e);
-        }
+        if (retained.isEmpty()) this.stopSavingAndWorkers();
         Logger.info("Instance shutdown");
+    }
+
+    private void stopSavingAndWorkers() {
+        try {
+            this.savingService.shutdown();
+        } catch (RuntimeException e) {
+            Logger.error(e);
+        } finally {
+            try {
+                this.threadPool.shutdown();
+            } catch (RuntimeException e) {
+                Logger.error(e);
+            }
+        }
     }
 
     public boolean isIngestEnabled(WorldIdentifier worldId) {

@@ -127,6 +127,10 @@ public class ServiceManager {
         return 0;
     }
 
+    public int getQueuedJobCount() {
+        return this.totalJobs.get();
+    }
+
     public void shutdown() {
         if (this.isShutdown) {
             throw new IllegalStateException("Service manager already shutdown");

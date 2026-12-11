@@ -254,7 +254,7 @@ public final class WorldSection {
             } else {
                 //This should _ONLY_ ever happen when its an untracked section
                 // If it is, try release it
-                if (this.trySetFreed()) {
+                if (this.trySetFreed(false) == FreeResult.FREED) {
                     this._releaseArray();
                 }
             }
@@ -262,16 +262,28 @@ public final class WorldSection {
         return state>>1;
     }
 
-    //Returns true on success, false on failure
-    boolean trySetFreed() {
+    enum FreeResult { BUSY, FREED, RETRY_DIRTY }
+
+    FreeResult trySetFreed(boolean trackedWithSaver) {
         int witness = (int) ATOMIC_STATE_HANDLE.compareAndExchange(this, 1, 0);
         if ((witness & 1) == 0 && witness != 0) {
             throw new IllegalStateException("Section marked as free but has refs");
         }
-        if (witness == 1 && (this.isDirty || this.inSaveQueue)) {
-            throw new IllegalStateException("Section freed while marked as dirty or in the save queue: " + (this.isDirty?"dirty, ":"") + (this.inSaveQueue?"saveQueue":""));
+        if (witness != 1) {
+            return FreeResult.BUSY;
         }
-        return witness == 1;
+        boolean queued = this.inSaveQueue;
+        boolean dirty = this.isDirty;
+        if (dirty || queued) {
+            // A writer may have dirtied the section after the tracker's last save check.
+            // Restore the live bit before the tracker can retry without the shard lock.
+            if (trackedWithSaver && ATOMIC_STATE_HANDLE.compareAndSet(this, 0, 1) && !queued) {
+                return FreeResult.RETRY_DIRTY;
+            }
+            throw new IllegalStateException("Section freed while marked as dirty or in the save queue: "
+                    + (dirty ? "dirty, " : "") + (queued ? "saveQueue" : ""));
+        }
+        return FreeResult.FREED;
     }
 
     void _releaseArray() {
